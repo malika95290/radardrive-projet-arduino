@@ -13,16 +13,21 @@
         <!-- Filtre par zone : recharge la page avec ?zone=... -->
         <div class="filtres">
             <span class="sous">Filtrer :</span>
-            <a class="filtre {% if zone_choisie == '' %}actif{% endif %}" href="?">Toutes</a>
-            <a class="filtre {% if zone_choisie == '0' %}actif{% endif %}" href="?zone=0">Zone 0</a>
-            <a class="filtre {% if zone_choisie == '1' %}actif{% endif %}" href="?zone=1">Zone 1</a>
-            <a class="filtre {% if zone_choisie == '2' %}actif{% endif %}" href="?zone=2">Zone 2</a>
+            <a class="filtre {% if zone_choisie == '' %}actif{% endif %}" href="?mode={{ mode_choisi }}">Toutes les zones</a>
+            <a class="filtre {% if zone_choisie == '0' %}actif{% endif %}" href="?zone=0&mode={{ mode_choisi }}">Zone 0</a>
+            <a class="filtre {% if zone_choisie == '1' %}actif{% endif %}" href="?zone=1&mode={{ mode_choisi }}">Zone 1</a>
+            <a class="filtre {% if zone_choisie == '2' %}actif{% endif %}" href="?zone=2&mode={{ mode_choisi }}">Zone 2</a>
+            <span class="separateur"></span>
+            <a class="filtre {% if mode_choisi == '' %}actif{% endif %}" href="?zone={{ zone_choisie }}">Tous les modes</a>
+            <a class="filtre {% if mode_choisi == '1' %}actif{% endif %}" href="?zone={{ zone_choisie }}&mode=1">Mode 1</a>
+            <a class="filtre {% if mode_choisi == '2' %}actif{% endif %}" href="?zone={{ zone_choisie }}&mode=2">Mode 2</a>
+            <a class="filtre {% if mode_choisi == '3' %}actif{% endif %}" href="?zone={{ zone_choisie }}&mode=3">Mode 3</a>
             <span class="sous total">{{ total }} mesure{{ total|pluralize }}</span>
         </div>
 
         <table>
             <thead>
-                <tr><th>Date et heure</th><th>Distance</th><th>Zone</th><th>Vitesse</th><th>Action</th><th>Phares</th><th>Feux de recul</th></tr>
+                <tr><th>Date et heure</th><th>Distance</th><th>Zone</th><th>Vitesse</th><th>Action</th><th>Mode</th><th>Feux de recul</th></tr>
             </thead>
             <tbody>
                 {% for m in page %}
@@ -32,7 +37,7 @@
                     <td><span class="pastille z{{ m.zone }}">Zone {{ m.zone }}</span></td>
                     <td>{{ m.vitesse }} %</td>
                     <td>{{ m.get_action_display }}</td>
-                    <td>{% if m.phares %}<span class="etat allume">Allumés</span>{% else %}<span class="etat">Éteints</span>{% endif %}</td>
+                    <td>Mode {{ m.mode }}</td>
                     <td>{% if m.feux_recul %}<span class="etat recul">Allumés</span>{% else %}<span class="etat">Éteints</span>{% endif %}</td>
                 </tr>
                 {% empty %}
@@ -45,11 +50,11 @@
         {% if page.paginator.num_pages > 1 %}
         <nav class="pagination">
             {% if page.has_previous %}
-                <a href="?page={{ page.previous_page_number }}{% if zone_choisie %}&zone={{ zone_choisie }}{% endif %}">← Précédente</a>
+                <a href="?page={{ page.previous_page_number }}&zone={{ zone_choisie }}&mode={{ mode_choisi }}">← Précédente</a>
             {% endif %}
             <span>Page {{ page.number }} sur {{ page.paginator.num_pages }}</span>
             {% if page.has_next %}
-                <a href="?page={{ page.next_page_number }}{% if zone_choisie %}&zone={{ zone_choisie }}{% endif %}">Suivante →</a>
+                <a href="?page={{ page.next_page_number }}&zone={{ zone_choisie }}&mode={{ mode_choisi }}">Suivante →</a>
             {% endif %}
         </nav>
         {% endif %}

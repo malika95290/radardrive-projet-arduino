@@ -5,9 +5,15 @@ class Mesure(models.Model):
     """Une mesure envoyée par la voiture (Arduino -> câble USB -> script du PC -> site)."""
 
     ZONES = [
-        (0, "Zone 0 - Route libre (> 50 cm)"),
+        (0, "Zone 0 - Rien à moins de 50 cm"),
         (1, "Zone 1 - Obstacle proche (20 à 50 cm)"),
         (2, "Zone 2 - Obstacle très proche (< 20 cm)"),
+    ]
+
+    MODES = [
+        (1, "Mode 1 - Radar seul (voiture à l'arrêt)"),
+        (2, "Mode 2 - Recule et s'arrête devant l'obstacle"),
+        (3, "Mode 3 - Recule et contourne l'obstacle"),
     ]
 
     ACTIONS = [
@@ -33,13 +39,13 @@ class Mesure(models.Model):
     vitesse = models.PositiveSmallIntegerField()
 
     # Ce que fait la voiture au moment de la mesure (voir ACTIONS)
-    action = models.CharField(max_length=20, choices=ACTIONS, default="avance")
+    action = models.CharField(max_length=20, choices=ACTIONS, default="arret")
 
-    # Direction du capteur sur le servo : 90 = devant, 180 = à gauche, 0 = à droite
+    # Direction du capteur (placé à l'arrière, sur le servo) : 90 = dans l'axe, 160 = à gauche, 20 = à droite
     angle_capteur = models.PositiveSmallIntegerField(default=90)
 
-    # Phares automatiques : True quand la photorésistance détecte qu'il fait sombre
-    phares = models.BooleanField(default=False)
+    # Mode choisi avec le bouton de la voiture (voir MODES)
+    mode = models.PositiveSmallIntegerField(choices=MODES, default=1)
 
     # Feux de recul : True quand la voiture fait marche arrière (action "recule")
     feux_recul = models.BooleanField(default=False)

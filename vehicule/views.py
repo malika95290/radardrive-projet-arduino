@@ -41,12 +41,18 @@ def historique(request):
     if zone_choisie in ("0", "1", "2"):
         mesures = mesures.filter(zone=int(zone_choisie))
 
+    # Filtre : /historique/?mode=2 n'affiche que le mode 2
+    mode_choisi = request.GET.get("mode", "")
+    if mode_choisi in ("1", "2", "3"):
+        mesures = mesures.filter(mode=int(mode_choisi))
+
     pagination = Paginator(mesures, 50)
     page = pagination.get_page(request.GET.get("page"))
 
     return render(request, "vehicule/historique.html", {
         "page": page,
         "zone_choisie": zone_choisie,
+        "mode_choisi": mode_choisi,
         "total": pagination.count,
     })
 
@@ -69,7 +75,7 @@ def api_ajouter_mesure(request):
         vitesse = int(donnees["vitesse"])
         action = donnees.get("action", "avance")
         angle = int(donnees.get("angle_capteur", 90))
-        phares = bool(donnees.get("phares", False))  # True si les phares sont allumés
+        mode = int(donnees.get("mode", 1))
         distance = donnees.get("distance")  # None si rien n'est détecté
         if distance is not None:
             distance = float(distance)
@@ -83,13 +89,15 @@ def api_ajouter_mesure(request):
         return JsonResponse({"erreur": "vitesse entre 0 et 100"}, status=400)
     if not 0 <= angle <= 180:
         return JsonResponse({"erreur": "angle entre 0 et 180"}, status=400)
+    if mode not in (1, 2, 3):
+        return JsonResponse({"erreur": "mode doit valoir 1, 2 ou 3"}, status=400)
     if action not in ACTIONS_VALIDES:
         return JsonResponse({"erreur": "action inconnue"}, status=400)
 
     # 4. Enregistrer
     mesure = Mesure.objects.create(
         distance=distance, zone=zone, vitesse=vitesse,
-        action=action, angle_capteur=angle, phares=phares,
+        action=action, angle_capteur=angle, mode=mode,
         feux_recul=(action == "recule"),  # les feux de recul s'allument en marche arrière
     )
     return JsonResponse({"ok": True, "id": mesure.id}, status=201)
@@ -112,7 +120,7 @@ def api_dernieres_mesures(request):
             "vitesse": m.vitesse,
             "action": m.action,
             "angle_capteur": m.angle_capteur,
-            "phares": m.phares,
+            "mode": m.mode,
             "feux_recul": m.feux_recul,
         })
 

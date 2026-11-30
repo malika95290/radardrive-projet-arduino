@@ -12,14 +12,21 @@ const FENETRE_SECONDES = 60;       // durée affichée sur la carte et le graphi
 const DISTANCE_MAX_GRAPHIQUE = 150; // haut du graphique, en cm
 const DELAI_DECONNEXION = 5;       // sans mesure depuis 5 s -> "Déconnectée"
 const TAILLE_VOITURE = 0.95;       // taille du dessin de la voiture sur la carte
-const AVANT_VOITURE_PX = 82 * TAILLE_VOITURE; // du centre de la voiture à son pare-chocs avant (capteur)
+const AVANT_VOITURE_PX = 82 * TAILLE_VOITURE; // du centre de la voiture au pare-chocs où se trouve le capteur (arrière)
 const RAYON_CONE_PX = 20;          // demi-largeur de la base du cône de chantier
 
 // Textes et couleurs de chaque zone
 const ZONES = {
-    0: { titre: "Route libre", explication: "Zone 0 · la voiture avance normalement", couleur: "#2e9e6b" },
-    1: { titre: "Obstacle proche", explication: "Zone 1 · la voiture ralentit", couleur: "#e08a1e" },
-    2: { titre: "Obstacle très proche", explication: "Zone 2 · arrêt et contournement", couleur: "#d6453d" },
+    0: { titre: "Voie libre", couleur: "#2e9e6b" },
+    1: { titre: "Obstacle proche", couleur: "#e08a1e" },
+    2: { titre: "Obstacle très proche", couleur: "#d6453d" },
+};
+
+// Les 3 modes choisis avec le bouton de la voiture
+const MODES = {
+    1: "Radar seul",
+    2: "Arrêt devant l'obstacle",
+    3: "Contournement",
 };
 
 
@@ -37,7 +44,7 @@ async function mettreAJour() {
         const derniere = mesures[0];
         afficherVitesse(derniere.vitesse);
         afficherZone(derniere);
-        afficherPhares(derniere.phares);
+        afficherMode(derniere.mode);
         afficherRecul(derniere.feux_recul);
         afficherTableau(mesures.slice(0, 10));
 
@@ -104,7 +111,6 @@ function afficherZone(mesure) {
     const zone = ZONES[mesure.zone];
     document.getElementById("zone-titre").className = "zone-titre z" + mesure.zone;
     document.getElementById("zone-nom").textContent = zone.titre;
-    document.getElementById("zone-explication").textContent = zone.explication;
     document.getElementById("zone-distance").textContent = texteDistance(mesure.distance);
 }
 
@@ -114,11 +120,12 @@ function texteDistance(distance) {
 }
 
 
-// ---------- Phares et feux de recul ----------
+// ---------- Mode et feux de recul ----------
 
-function afficherPhares(allumes) {
-    document.getElementById("phares").className = allumes ? "voyant allume" : "voyant";
-    document.getElementById("texte-phares").textContent = allumes ? "Allumés" : "Éteints";
+function afficherMode(mode) {
+    document.getElementById("mode-numero").textContent = mode;
+    document.getElementById("mode-nom").textContent = MODES[mode] || "–";
+    document.getElementById("mode").className = "mode m" + mode;
 }
 
 // Les feux de recul sont allumés quand la voiture fait marche arrière (action "recule")
@@ -219,9 +226,10 @@ function calculerTrajet(mesures) {
         // 1. Déplacement depuis la mesure précédente
         if (precedente) {
             const duree = Math.min(m.horodatage - precedente.horodatage, 2); // max 2 s (coupure)
-            if (precedente.action === "avance" || precedente.action === "ralentit" || precedente.action === "recule") {
-                let distance = (precedente.vitesse / 100) * VITESSE_MAX_CM_PAR_S * duree;
-                if (precedente.action === "recule") distance = -distance; // marche arrière
+            // La voiture se déplace en marche arrière, dans la direction de son capteur :
+            // sur la carte, le "cap" est donc le sens de déplacement (vers l'arrière de la voiture)
+            if (precedente.action === "recule" || precedente.action === "avance" || precedente.action === "ralentit") {
+                const distance = (precedente.vitesse / 100) * VITESSE_MAX_CM_PAR_S * duree;
                 x += distance * Math.sin(radians(cap));
                 y -= distance * Math.cos(radians(cap));
             }
@@ -236,7 +244,7 @@ function calculerTrajet(mesures) {
         positions.push({ x: x, y: y, cap: cap, horodatage: m.horodatage });
 
         // 3. Obstacle vu en zone 1 ou 2 : on le place sur la carte
-        //    angle_capteur 90 = devant, 180 = à gauche, 0 = à droite
+        //    angle_capteur 90 = dans l'axe (derrière la voiture), 160 = à gauche, 20 = à droite
         if (m.distance !== null && m.zone >= 1) {
             const direction = cap + (90 - m.angle_capteur);
             // La distance mesurée va du capteur (avant de la voiture) jusqu'au BORD du cône :
@@ -335,24 +343,17 @@ function afficherCarte(mesures) {
         svg += dessinCone(versCarteX(o.x), versCarteY(o.y), ZONES[o.zone].couleur);
     }
 
-    // Faisceaux des phares devant la voiture quand ils sont allumés
-    if (derniere.phares) {
-        svg += `<g transform="rotate(${ici.cap})" opacity="0.35">
-                    <path d="M-16 ${-AVANT_VOITURE_PX + 4} L-46 ${-AVANT_VOITURE_PX - 90} L-2 ${-AVANT_VOITURE_PX - 90} Z" fill="#ffe9a3"/>
-                    <path d="M16 ${-AVANT_VOITURE_PX + 4} L2 ${-AVANT_VOITURE_PX - 90} L46 ${-AVANT_VOITURE_PX - 90} Z" fill="#ffe9a3"/>
-                </g>`;
-    }
-
     // Feux de recul : halo rouge derrière la voiture en marche arrière
     if (derniere.action === "recule") {
         svg += `<g transform="rotate(${ici.cap})">
-                    <ellipse cx="-12" cy="${AVANT_VOITURE_PX * 0.9}" rx="14" ry="10" fill="#ff3b3b" opacity="0.5"/>
-                    <ellipse cx="12" cy="${AVANT_VOITURE_PX * 0.9}" rx="14" ry="10" fill="#ff3b3b" opacity="0.5"/>
+                    <ellipse cx="-12" cy="${-AVANT_VOITURE_PX * 0.9}" rx="14" ry="10" fill="#ff3b3b" opacity="0.5"/>
+                    <ellipse cx="12" cy="${-AVANT_VOITURE_PX * 0.9}" rx="14" ry="10" fill="#ff3b3b" opacity="0.5"/>
                 </g>`;
     }
 
     // La voiture (dessin original, vue de dessus), tournée selon son cap
-    svg += `<g transform="rotate(${ici.cap}) scale(${TAILLE_VOITURE})" filter="url(#ombre)">${dessinVoiture()}</g>`;
+    // Elle est tournée de 180° : son arrière (où se trouve le capteur) regarde dans le sens du déplacement
+    svg += `<g transform="rotate(${ici.cap + 180}) scale(${TAILLE_VOITURE})" filter="url(#ombre)">${dessinVoiture()}</g>`;
 
     carte.innerHTML = svg;
 }

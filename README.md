@@ -12,7 +12,7 @@ Arduino --USB--> pc/envoi_mesures.py --internet--> site Django (Render) --> base
 ```
 radardrive/            réglages du projet Django (settings.py, urls.py)
 vehicule/              l'application
-  models.py            table Mesure : date, distance, zone, vitesse, action, angle_capteur, phares
+  models.py            table Mesure : date, distance, zone, vitesse, action, angle_capteur, mode, feux_recul
   views.py             pages (accueil, dashboard, historique) + API
   templates/vehicule/  pages HTML
   static/vehicule/     style.css + dashboard.js (mise à jour toutes les secondes)
@@ -51,7 +51,7 @@ python pc/envoi_mesures.py --simulation
 Envoyer les mesures au site en ligne :
 
 ```bash
-python pc/envoi_mesures.py --port COM3 --site https://radardrive-xxxx.onrender.com --cle LA_CLE_API
+python pc/envoi_mesures.py --port COM5 --site https://radardrive-xxxx.onrender.com --cle LA_CLE_API
 ```
 
 ### Limites du plan gratuit
@@ -61,12 +61,12 @@ python pc/envoi_mesures.py --port COM3 --site https://radardrive-xxxx.onrender.c
 - La base gratuite expire 30 jours après sa création : la créer après le 25/11
   pour qu'elle tienne jusqu'au rendu.
 
-## Format des messages de l'Arduino (provisoire)
+## Format des messages de l'Arduino
 
-Une ligne par mesure, à 9600 bauds :
+Une ligne toutes les 200 ms, à 115 200 bauds (fonction `envoyerSite()` du code Arduino) :
 
 ```
-D:32;Z:1;V:58;A:RALENTIT;S:90;P:0
+D:32;Z:1;V:58;A:RECULE;S:90;M:2
 ```
 
 | Clé | Sens | Valeurs |
@@ -74,9 +74,9 @@ D:32;Z:1;V:58;A:RALENTIT;S:90;P:0
 | D | distance en cm | nombre, ou `-` si rien n'est détecté |
 | Z | zone | 0 (> 50 cm), 1 (20 à 50 cm), 2 (< 20 cm) |
 | V | vitesse | 0 à 100 (% de puissance) |
-| A | action | AVANCE, RALENTIT, ARRET, PIVOT_G, PIVOT_D, DEMI_TOUR, RECULE (feux de recul) |
-| S | angle du servo | 90 devant, 180 à gauche, 0 à droite |
-| P | phares | 1 allumés, 0 éteints (facultatif) |
+| A | action | RECULE, ARRET, PIVOT_G, PIVOT_D, DEMI_TOUR (RECULE = feux de recul allumés) |
+| S | angle du servo (capteur à l'arrière) | 90 dans l'axe, 160 à gauche, 20 à droite |
+| M | mode (bouton) | 1 radar seul, 2 arrêt devant l'obstacle, 3 contournement |
 
 ## Réglages de la carte du trajet
 
