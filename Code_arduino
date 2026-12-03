@@ -1,0 +1,379 @@
+#include <Arduino.h>
+#include <Servo.h>
+
+// BROCHES
+const int ENA = 3, IN1 = A1, IN2 = A2;  // moteurs gauche
+const int ENB = 5, IN3 = A3, IN4 = A4;  // moteurs droite
+const int TRIG = 7, ECHO = 6;  // capteur arrière
+const int PIN_SERVO = 12;
+const int LED_VERTE = 2, LED_JAUNE = 10, LED_ROUGE = 4;
+const int BUZZER = A0, BOUTON = 8;
+
+// RÉGLAGES
+const bool INVERSER_GAUCHE = true;          // sens des roues (valeurs qui fonctionnent chez toi)
+const bool INVERSER_DROITE = false;
+const bool INVERSER_PIVOT  = false;         // si la voiture pivote VERS l'obstacle, passe à true
+
+const int SEUIL_STOP = 20;                  // cm : distance d'arrêt voulue
+const int MARGE_FREINAGE = 5;               // cm : si elle s'arrête trop loin, baisse ; trop près, monte
+const int SEUIL_ATTENTION = 50;             // cm : LED jaune entre 20 et 50, verte au-delà
+const int DIST_LIBRE = 100;                 // cm : au-delà, vitesse maximale
+const int DIST_COTE_LIBRE = 30;             // cm : un côté est libre au-delà de cette distance
+const int DIST_BALAYAGE = 45;               // cm : sous cette distance, on vérifie les côtés (0 = jamais)
+const int PERIODE_VERIF = 3000;             // ms entre deux vérifications des côtés
+
+const int VITESSE_MIN = 110;                // en dessous, les moteurs ne démarrent pas
+const int VITESSE_MAX = 200;
+const int VITESSE_VIRAGE = 170;
+const int TEMPS_VIRAGE = 450;               // ms pour environ 90 degrés (à ajuster au sol)
+const int ANGLE_BALAYAGE = 20;              // degrés : couvre la largeur de la voiture (15 cm) à 20 cm
+const int ANGLE_GAUCHE = 160;               // direction du scan à gauche
+const int ANGLE_DROITE = 20;                // direction du scan à droite
+
+const int SEUIL_FREIN = SEUIL_STOP + MARGE_FREINAGE;
+
+// VARIABLES
+Servo servo;
+int angleServo = 90;
+int mode = 0;                               // 0 pause, 1 arrêt à 20 cm, 2 autonome
+enum Etat { RECULE, ARRET, SCAN, PIVOT };
+Etat etat = RECULE;
+bool bloque = false;
+bool pivotGauche = true;
+bool demiTour = false;
+int comptePres = 0;
+float distLaterale = 999;                   // dernière distance mesurée sur les côtés
+unsigned long derniereVerif = 0;
+unsigned long dernierPresObstacle = 0;      // dernière fois qu'on a vu quelque chose à moins de 45 cm
+
+volatile bool appuiDemande = false;         // mis à true quand on appuie sur le bouton
+volatile unsigned long dernierAppuiISR = 0;
+
+// BOUTON : interruption + lecture régulière 
+ISR(PCINT0_vect) {
+  if (digitalRead(BOUTON) == LOW) {
+    unsigned long t = millis();
+    if (t - dernierAppuiISR > 250) {
+      appuiDemande = true;
+      dernierAppuiISR = t;
+    }
+  }
+}
+
+void verifierBouton() {
+  static bool precedent = HIGH;
+  bool etatBouton = digitalRead(BOUTON);
+  if (precedent == HIGH && etatBouton == LOW) {
+    unsigned long t = millis();
+    if (t - dernierAppuiISR > 250) {
+      appuiDemande = true;
+      dernierAppuiISR = t;
+    }
+  }
+  precedent = etatBouton;
+}
+
+// Attente qui s'interrompt si on appuie sur le bouton
+void attendre(unsigned long ms) {
+  unsigned long debut = millis();
+  while (millis() - debut < ms && !appuiDemande) {
+    verifierBouton();
+    delay(2);
+  }
+}
+
+const char* nomMode() {
+  if (mode == 0) return "[PAUSE]";
+  if (mode == 1) return "[ARRET]";
+  return "[AUTO]";
+}
+
+// SERVOMOTEUR
+void servoDoux(int cible) {
+  while (angleServo != cible) {
+    if (angleServo < cible) angleServo = min(angleServo + 3, cible);
+    else                    angleServo = max(angleServo - 3, cible);
+    servo.write(angleServo);
+    delay(12);
+  }
+}
+
+void servoCentre() {                        // retour immédiat au centre
+  angleServo = 90;
+  servo.write(90);
+}
+
+// MOTEURS : vitesse POSITIVE = la voiture roule VERS le capteur
+void moteurGauche(int v) {
+  v = constrain(v, -255, 255);
+  if (INVERSER_GAUCHE) v = -v;
+  digitalWrite(IN1, v > 0); digitalWrite(IN2, v < 0);
+  analogWrite(ENA, abs(v));
+}
+
+void moteurDroit(int v) {
+  v = constrain(v, -255, 255);
+  if (INVERSER_DROITE) v = -v;
+  digitalWrite(IN3, v > 0); digitalWrite(IN4, v < 0);
+  analogWrite(ENB, abs(v));
+}
+
+void reculer(int v) { moteurGauche(v);  moteurDroit(v);  }   // vers le capteur
+void avancer(int v) { moteurGauche(-v); moteurDroit(-v); }   // vers l'avant (pour plus tard)
+void arreter()      { moteurGauche(0);  moteurDroit(0);  }   // roues libres
+
+void freiner() {                                             // frein actif : arrêt net
+  digitalWrite(IN1, HIGH); digitalWrite(IN2, HIGH); analogWrite(ENA, 255);
+  digitalWrite(IN3, HIGH); digitalWrite(IN4, HIGH); analogWrite(ENB, 255);
+}
+
+void pivoter(bool versGauche, int v) {
+  if (INVERSER_PIVOT) versGauche = !versGauche;
+  if (versGauche) { moteurGauche(-v); moteurDroit(v);  }
+  else            { moteurGauche(v);  moteurDroit(-v); }
+}
+
+// DISTANCE
+float mesurerDistance() {
+  digitalWrite(TRIG, LOW);  delayMicroseconds(2);
+  digitalWrite(TRIG, HIGH); delayMicroseconds(10);
+  digitalWrite(TRIG, LOW);
+  unsigned long duree = pulseIn(ECHO, HIGH, 25000);
+  if (duree == 0) return 999;           // aucun écho = rien devant
+  return duree * 0.0343 / 2.0;
+}
+
+float distanceFiable() {                // médiane de 3 mesures
+  float a = mesurerDistance(); delay(5);
+  float b = mesurerDistance(); delay(5);
+  float c = mesurerDistance();
+  if ((a >= b && a <= c) || (a <= b && a >= c)) return a;
+  if ((b >= a && b <= c) || (b <= a && b >= c)) return b;
+  return c;
+}
+
+// La voiture freine, regarde à gauche puis à droite (doucement), puis le servo revient au centre
+void verifierCotes() {
+  Serial.println("Verification des cotes");
+  freiner();
+  servoDoux(90 - ANGLE_BALAYAGE); attendre(120);
+  float a = distanceFiable();
+  servoDoux(90 + ANGLE_BALAYAGE); attendre(200);
+  float b = distanceFiable();
+  servoDoux(90);                  attendre(100);
+  distLaterale = min(a, b);
+  derniereVerif = millis();
+  arreter();
+}
+
+// Distance utilisée pour rouler : tout droit, plus les côtés quand un obstacle approche
+float distanceCorridor(bool verifierLesCotes) {
+  float d = distanceFiable();                   // médiane de 3 mesures : plus stable
+  if (!verifierLesCotes) return d;
+
+  if (d < DIST_BALAYAGE) {                      // un obstacle est proche
+    dernierPresObstacle = millis();
+    if (millis() - derniereVerif > PERIODE_VERIF) verifierCotes();
+    return min(d, distLaterale);
+  }
+
+  if (millis() - dernierPresObstacle > 1500) {  // voie libre depuis 1,5 s : on oublie les côtés
+    distLaterale = 999;
+    derniereVerif = 0;
+  }
+  return d;
+}
+
+// Mesure un côté sur 3 angles et garde la distance la plus faible
+float distanceCote(int angleCentre, unsigned long attenteInitiale) {
+  float plusFaible = 999;
+  for (int i = -1; i <= 1; i++) {
+    servoDoux(angleCentre + i * 15);
+    attendre(i == -1 ? attenteInitiale : 250);
+    if (appuiDemande) return plusFaible;
+    float d = distanceFiable();
+    if (d < plusFaible) plusFaible = d;
+  }
+  return plusFaible;
+}
+
+// Confirme un obstacle seulement s'il est vu deux fois de suite (évite les fausses alertes)
+bool obstacleConfirme(float d) {
+  if (d < SEUIL_FREIN) comptePres++; else comptePres = 0;
+  return comptePres >= 2;
+}
+
+// BUZZER PASSIF (sans tone(), pour garder le PWM de la broche 3)
+void bip(int ms) {
+  for (int i = 0; i < ms; i++) {        // 1 cycle = 1 ms, soit environ 1000 Hz
+    digitalWrite(BUZZER, HIGH); delayMicroseconds(500);
+    digitalWrite(BUZZER, LOW);  delayMicroseconds(500);
+  }
+}
+
+void gererBuzzer(float d, bool arret) {
+  static unsigned long dernier = 0;
+  if (arret || d < SEUIL_STOP) {
+    bip(60);                            // quasi continu
+  } else if (d < SEUIL_ATTENTION) {
+    unsigned long intervalle = map((long)d, SEUIL_STOP, SEUIL_ATTENTION, 100, 600);
+    if (millis() - dernier >= intervalle) {   // bips de plus en plus rapides
+      bip(40);
+      dernier = millis();
+    }
+  }
+}
+
+// LED : rouge fixe à l'arrêt ou sous 20 cm, jaune 20 à 50, verte > 50
+//       + rouge qui clignote quand la voiture recule
+
+void afficherLEDs(float d, bool enRecul, bool arret) {
+  digitalWrite(LED_VERTE, d >= SEUIL_ATTENTION);
+  digitalWrite(LED_JAUNE, !arret && d >= SEUIL_STOP && d < SEUIL_ATTENTION);
+  if (arret || d < SEUIL_STOP) digitalWrite(LED_ROUGE, HIGH);
+  else if (enRecul)            digitalWrite(LED_ROUGE, (millis() / 400) % 2);
+  else                         digitalWrite(LED_ROUGE, LOW);
+}
+
+void eteindreLEDs() {
+  digitalWrite(LED_VERTE, LOW); digitalWrite(LED_JAUNE, LOW); digitalWrite(LED_ROUGE, LOW);
+}
+
+// VITESSE SELON LA DISTANCE (régulation)
+int vitesseSelonDistance(float d) {
+  if (d < SEUIL_FREIN) return 0;
+  if (d >= DIST_LIBRE) return VITESSE_MAX;
+  return map((long)d, SEUIL_FREIN, DIST_LIBRE, VITESSE_MIN, VITESSE_MAX);
+}
+
+// MODES
+void annoncer() {
+  if (mode == 0) Serial.println("PAUSE (radar seul)");
+  if (mode == 1) Serial.println("MODE ARRET (s'arrete a 20 cm)");
+  if (mode == 2) Serial.println("MODE AUTONOME (contourne)");
+  for (int i = 0; i <= mode; i++) { bip(120); delay(150); }   // 1, 2 ou 3 bips
+}
+
+void changerMode() {
+  appuiDemande = false;
+  arreter();
+  eteindreLEDs();
+  servoCentre();
+  mode = (mode + 1) % 3;
+  etat = RECULE;
+  bloque = false;
+  comptePres = 0;
+  distLaterale = 999;
+  derniereVerif = 0;
+  annoncer();
+  if (mode > 0) attendre(2000);                 // le temps de t'écarter
+}
+
+// MODE 0 : pause, radar seul (le servo ne bouge pas)
+void radarSeul() {
+  float d = distanceCorridor(false);
+  afficherLEDs(d, false, false);
+  gererBuzzer(d, false);
+  Serial.print(nomMode()); Serial.print(" Distance : "); Serial.print(d); Serial.println(" cm");
+}
+
+// MODE 1 : recule à vitesse régulée et s'arrête à 20 cm
+void modeArret() {
+  float d = distanceCorridor(true);
+  if (obstacleConfirme(d)) bloque = true;
+  else if (d >= SEUIL_FREIN + 5) bloque = false;   // petite marge pour ne pas hésiter
+
+  if (bloque) {
+    freiner();
+    afficherLEDs(d, false, true);
+  } else {
+    reculer(vitesseSelonDistance(d));
+    afficherLEDs(d, true, false);
+  }
+  gererBuzzer(d, bloque);
+  Serial.print(nomMode()); Serial.print(" Distance : "); Serial.print(d); Serial.println(" cm");
+}
+
+// MODE 2 : comme le mode 1, plus le contournement
+void modeAutonome() {
+  switch (etat) {
+    case RECULE: {
+      float d = distanceCorridor(true);
+      if (obstacleConfirme(d)) {
+        freiner();
+        comptePres = 0;
+        etat = ARRET;
+      } else {
+        reculer(vitesseSelonDistance(d));
+        afficherLEDs(d, true, false);
+        gererBuzzer(d, false);
+        Serial.print(nomMode()); Serial.print(" Distance : "); Serial.print(d); Serial.println(" cm");
+      }
+      break;
+    }
+    case ARRET: {
+      freiner();
+      eteindreLEDs(); digitalWrite(LED_ROUGE, HIGH);
+      Serial.println("OBSTACLE : arret");
+      attendre(150);
+      arreter();
+      bip(300);
+      attendre(300);
+      if (appuiDemande) break;
+      etat = SCAN;
+      break;
+    }
+    case SCAN: {
+      float g  = distanceCote(ANGLE_GAUCHE, 700);
+      if (appuiDemande) break;
+      float dr = distanceCote(ANGLE_DROITE, 900);
+      if (appuiDemande) break;
+      servoDoux(90); attendre(500);
+      distLaterale = 999;
+      derniereVerif = 0;
+      Serial.print("gauche : "); Serial.print(g);
+      Serial.print(" cm / droite : "); Serial.print(dr); Serial.println(" cm");
+      demiTour = (g < DIST_COTE_LIBRE && dr < DIST_COTE_LIBRE);
+      pivotGauche = (g >= dr);
+      etat = PIVOT;
+      break;
+    }
+    case PIVOT: {
+      Serial.println(demiTour ? "-> demi-tour" : (pivotGauche ? "-> pivote cote gauche" : "-> pivote cote droit"));
+      pivoter(pivotGauche, VITESSE_VIRAGE);
+      attendre(demiTour ? 2 * TEMPS_VIRAGE : TEMPS_VIRAGE);
+      arreter();
+      attendre(200);
+      etat = RECULE;
+      break;
+    }
+  }
+}
+
+// SETUP ET LOOP
+void setup() {
+  pinMode(ENA, OUTPUT); pinMode(IN1, OUTPUT); pinMode(IN2, OUTPUT);
+  pinMode(ENB, OUTPUT); pinMode(IN3, OUTPUT); pinMode(IN4, OUTPUT);
+  pinMode(TRIG, OUTPUT); pinMode(ECHO, INPUT);
+  pinMode(LED_VERTE, OUTPUT); pinMode(LED_JAUNE, OUTPUT); pinMode(LED_ROUGE, OUTPUT);
+  pinMode(BUZZER, OUTPUT);
+  pinMode(BOUTON, INPUT_PULLUP);
+  PCICR  |= (1 << PCIE0);               // interruption de changement d'état, broches 8 à 13
+  PCMSK0 |= (1 << PCINT0);              // seulement la broche 8 (le bouton)
+  servo.attach(PIN_SERVO);
+  servoCentre();
+  Serial.begin(9600);
+  arreter();
+  delay(1000);
+  annoncer();                           // démarre en pause : 1 bip
+}
+
+void loop() {
+  verifierBouton();
+  if (appuiDemande) changerMode();
+  switch (mode) {
+    case 0: radarSeul();    break;
+    case 1: modeArret();    break;
+    case 2: modeAutonome(); break;
+  }
+}
